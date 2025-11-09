@@ -5,7 +5,8 @@ from api_helpers import (
     get_weather_forecast,
     get_location_search,
     get_route,
-    get_groq_response
+    get_groq_response,
+    get_gemini_recommendations
 )
 import logging
 
@@ -145,6 +146,32 @@ def chat_completions():
         return jsonify(result)
     except Exception as e:
         logger.error(f"Chat completions API error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/recommendations', methods=['POST', 'OPTIONS'])
+def recommendations():
+    """Get AI-generated recommendations"""
+    if request.method == 'OPTIONS':
+        response = app.make_default_options_response()
+        response.headers.add('Access-Control-Allow-Origin', 'http://localhost:3000')
+        response.headers.add('Access-Control-Allow-Headers', 'Content-Type,Accept,Authorization')
+        response.headers.add('Access-Control-Allow-Methods', 'GET,POST,OPTIONS')
+        response.headers.add('Access-Control-Allow-Credentials', 'true')
+        return response
+    
+    try:
+        data = request.get_json()
+        destination = data.get('destination', '')
+        interests = data.get('interests', [])
+        duration = data.get('duration', 3)
+        
+        logger.info(f"Getting recommendations for {destination}")
+        
+        result = get_gemini_recommendations(destination, interests, duration)
+        
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Recommendations API error: {str(e)}")
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/health', methods=['GET', 'OPTIONS'])

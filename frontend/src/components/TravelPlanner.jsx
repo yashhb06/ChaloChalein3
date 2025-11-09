@@ -1,22 +1,29 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 
 const GROQ_API_URL = process.env.REACT_APP_GROQ_API_URL || 'http://localhost:5000/api';
 // GROQ_API_KEY no longer needed with your backend implementation
 
 import { 
-  Steps, Form, DatePicker, Button, Card, Row, Col, 
-  Input, Radio, Tag, Spin, message, Typography, Tabs, 
-  List, Space, Avatar, Modal, Statistic, Alert
+  Form, Input, DatePicker, Select, Button, Steps, Card, 
+  Typography, Space, message, Spin, Tag, Alert, Tabs, 
+  Statistic, Modal, List, Badge, Row, Col, Radio, Avatar, TimePicker
 } from 'antd';
 import dayjs from 'dayjs';
 import { 
   EnvironmentOutlined, CalendarOutlined, CarOutlined, 
   HeartOutlined, RocketOutlined, EditOutlined,
   PlusOutlined, CloudOutlined, CompassOutlined,
-  MessageOutlined, SendOutlined, CustomerServiceOutlined
+  MessageOutlined, SendOutlined, CustomerServiceOutlined,
+  DeleteOutlined, HistoryOutlined, RobotOutlined,
+  CloseOutlined, CheckOutlined, FolderOpenOutlined,
+  ClockCircleOutlined, EyeOutlined
 } from '@ant-design/icons';
 import MapComponent from './MapComponent';
+import WeatherForecast from './WeatherForecast';
+import BudgetDisplay from './BudgetDisplay';
+import TripMap from './TripMap';
 import { getWeather, searchLocations, getRoute, getGroqResponse } from '../utils/api';
 
 // Destructure Typography components
@@ -25,16 +32,66 @@ const { Step } = Steps;
 const { TabPane } = Tabs;
 
 const TravelPlanner = () => {
+  const navigate = useNavigate();
+  const location = window.location;
   const [currentStep, setCurrentStep] = useState(0);
+  const [isEditMode, setIsEditMode] = useState(false);
+  
+  // Check if we're in edit mode from URL
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const editTripId = params.get('edit');
+    const tripId = params.get('tripId');
+    
+    if (editTripId || tripId) {
+      const idToLoad = editTripId || tripId;
+      const tripToEdit = allTrips.find(t => t.id === idToLoad);
+      
+      if (tripToEdit) {
+        setIsEditMode(true);
+        loadTrip(idToLoad);
+        setCurrentStep(2); // Skip to itinerary step
+      } else {
+        message.warning('Trip not found. Creating a new trip instead.');
+      }
+    }
+  }, [location.search]);
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    destination: localStorage.getItem('selectedDestination') || '',
-    startDate: dayjs(),
-    endDate: dayjs().add(7, 'day'),
-    transportation: 'flight',
-    companions: 'solo',
-    interests: [],
-    notes: ''
+  
+  // My Trips state - MUST be declared before formData
+  const [allTrips, setAllTrips] = useState([]);
+  
+  const [formData, setFormData] = useState(() => {
+    // Check for edit mode in URL
+    const searchParams = new URLSearchParams(location.search);
+    const editTripId = searchParams.get('edit');
+    
+    if (editTripId) {
+      // Try to get from location state first, then from localStorage
+      const tripToEdit = location.state?.trip;
+      if (tripToEdit) {
+        return {
+          destination: tripToEdit.destination,
+          startDate: dayjs(tripToEdit.startDate),
+          endDate: dayjs(tripToEdit.endDate),
+          transportation: tripToEdit.currentItinerary?.transportation || 'flight',
+          companions: tripToEdit.currentItinerary?.companions || 'solo',
+          interests: tripToEdit.currentItinerary?.interests || [],
+          notes: tripToEdit.currentItinerary?.notes || ''
+        };
+      }
+    }
+    
+    // Default form data
+    return {
+      destination: '',
+      startDate: dayjs(),
+      endDate: dayjs().add(3, 'day'),
+      transportation: 'flight',
+      companions: 'solo',
+      interests: [],
+      notes: ''
+    };
   });
   
   // State for API responses
@@ -44,15 +101,421 @@ const TravelPlanner = () => {
   const [rawResponse, setRawResponse] = useState(null);
   const [itinerary, setItinerary] = useState(null);
   const [searchInitiated, setSearchInitiated] = useState(false);
+  const [currentTripId, setCurrentTripId] = useState(null);
+  const [showMyTrips, setShowMyTrips] = useState(false);
+  
+  // Version history state (now per trip)
+  const [itineraryHistory, setItineraryHistory] = useState([]);
+  const [currentVersion, setCurrentVersion] = useState(0);
+  const [showHistory, setShowHistory] = useState(false);
+  
+  // Editing state
+  const [editingActivity, setEditingActivity] = useState(null);
+  const [isEditModalVisible, setIsEditModalVisible] = useState(false);
+  
+  // Add Activity state
+  const [isAddActivityModalOpen, setIsAddActivityModalOpen] = useState(false);
+  const [newActivity, setNewActivity] = useState({
+    dayIndex: 0,
+    title: '',
+    time: '',
+    duration: '',
+    description: '',
+    location: { name: '' },
+    cost: 0
+  });
   
   // Chat state
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [helpMessages, setHelpMessages] = useState([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [helpInput, setHelpInput] = useState('');
+  
+  // AI modification chat state
+  const [isModifyChatOpen, setIsModifyChatOpen] = useState(false);
+  const [modifyMessages, setModifyMessages] = useState([]);
+  const [modifyInput, setModifyInput] = useState('');
 
   // Calculate trip duration
   const duration = formData.endDate.diff(formData.startDate, 'day') + 1;
+
+  // Load all trips from localStorage on mount
+  useEffect(() => {
+    const savedTrips = localStorage.getItem('myTrips');
+    if (savedTrips) {
+      try {
+        const parsed = JSON.parse(savedTrips);
+        setAllTrips(parsed);
+      } catch (error) {
+        console.error('Failed to load trips:', error);
+      }
+    }
+  }, []);
+
+  // Handle edit trip from location state
+  useEffect(() => {
+    if (location.state?.editTripId) {
+      const tripId = location.state.editTripId;
+      const savedTrips = localStorage.getItem('myTrips');
+      if (savedTrips) {
+        try {
+          const trips = JSON.parse(savedTrips);
+          const tripToEdit = trips.find(t => t.id === tripId);
+          if (tripToEdit) {
+            // Load the trip into form
+            setFormData({
+              destination: tripToEdit.destination,
+              startDate: dayjs(tripToEdit.startDate),
+              endDate: dayjs(tripToEdit.endDate),
+              transportation: tripToEdit.currentItinerary?.transportation || 'flight',
+              companions: tripToEdit.currentItinerary?.companions || 'solo',
+              interests: tripToEdit.currentItinerary?.interests || [],
+              notes: tripToEdit.currentItinerary?.notes || ''
+            });
+            setItinerary(tripToEdit.currentItinerary);
+            setCurrentTripId(tripId);
+            setItineraryHistory(tripToEdit.versionHistory || []);
+            setCurrentStep(0); // Go to Plan Trip step
+            message.success('Trip loaded for editing');
+            
+            // Clear the location state
+            navigate(location.pathname, { replace: true, state: {} });
+          }
+        } catch (error) {
+          console.error('Failed to load trip for editing:', error);
+          message.error('Failed to load trip');
+        }
+      }
+    }
+  }, [location.state, navigate, location.pathname]);
+
+  // Create or update a trip
+  const saveTrip = useCallback((itineraryData, isNewTrip = false) => {
+    if (!itineraryData) return null;
+    
+    const tripId = currentTripId || `trip_${Date.now()}`;
+    const destination = itineraryData.destination || formData.destination;
+    
+    // Get the existing trip if it exists
+    const existingTrip = allTrips.find(t => t.id === tripId);
+    
+    // Create version history - save the current itinerary as a version before updating
+    let versionHistory = [];
+    if (!isNewTrip && existingTrip?.currentItinerary) {
+      versionHistory = [
+        {
+          ...existingTrip.currentItinerary,
+          timestamp: existingTrip.updatedAt || new Date().toISOString()
+        },
+        ...(existingTrip.versionHistory || [])
+      ].slice(0, 10); // Keep only the last 10 versions
+    }
+    
+    const trip = {
+      id: tripId,
+      destination: destination,
+      startDate: formData.startDate.format('YYYY-MM-DD'),
+      endDate: formData.endDate.format('YYYY-MM-DD'),
+      createdAt: existingTrip?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      currentItinerary: itineraryData,
+      versionHistory: versionHistory
+    };
+    
+    const updatedTrips = allTrips.filter(t => t.id !== tripId);
+    updatedTrips.unshift(trip); // Add to beginning
+    
+    setAllTrips(updatedTrips);
+    setCurrentTripId(tripId);
+    localStorage.setItem('myTrips', JSON.stringify(updatedTrips));
+    
+    // Show success message
+    if (isNewTrip) {
+      message.success('Trip saved successfully!');
+    } else {
+      message.success('Trip updated! Previous version saved to history.');
+    }
+    
+    return tripId;
+  }, [currentTripId, formData, allTrips]);
+
+  // Load a specific trip
+  const loadTrip = useCallback((tripId, viewMode = false, editMode = false) => {
+    const trip = allTrips.find(t => t.id === tripId);
+    if (!trip) {
+      message.error('Trip not found');
+      return;
+    }
+    
+    // If in edit mode, navigate to the edit page
+    if (editMode) {
+      navigate(`/edit-trip/${tripId}`);
+      return;
+    }
+    
+    // If in view mode, navigate to the view page
+    if (viewMode) {
+      navigate(`/trip/${tripId}`);
+      return;
+    }
+    
+    // Default: navigate to the view page
+    navigate(`/trip/${tripId}`);
+  }, [allTrips, navigate]);
+
+  // Delete a trip
+  const deleteTrip = useCallback((tripId) => {
+    Modal.confirm({
+      title: 'Delete Trip?',
+      content: 'Are you sure you want to delete this trip and all its versions? This cannot be undone.',
+      okText: 'Yes, Delete',
+      okType: 'danger',
+      cancelText: 'Cancel',
+      onOk: () => {
+        const updatedTrips = allTrips.filter(t => t.id !== tripId);
+        setAllTrips(updatedTrips);
+        localStorage.setItem('myTrips', JSON.stringify(updatedTrips));
+        
+        if (currentTripId === tripId) {
+          setCurrentTripId(null);
+          setItinerary(null);
+          setItineraryHistory([]);
+        }
+        
+        message.success('Trip deleted successfully');
+      }
+    });
+  }, [allTrips, currentTripId]);
+
+  // Auto-save itinerary to version history (now trip-specific)
+  const saveItineraryVersion = useCallback((itineraryData, changeDescription = 'Manual save') => {
+    if (!itineraryData) return;
+    
+    const version = {
+      id: Date.now(),
+      timestamp: new Date().toISOString(),
+      itinerary: JSON.parse(JSON.stringify(itineraryData)), // Deep clone
+      description: changeDescription,
+      version: itineraryHistory.length + 1
+    };
+    
+    const newHistory = [...itineraryHistory, version];
+    setItineraryHistory(newHistory);
+    setCurrentVersion(newHistory.length - 1);
+    
+    // Update the current trip with new version
+    if (currentTripId) {
+      const updatedTrips = allTrips.map(trip => {
+        if (trip.id === currentTripId) {
+          return {
+            ...trip,
+            currentItinerary: itineraryData,
+            versionHistory: newHistory.slice(-20), // Keep last 20 versions
+            updatedAt: new Date().toISOString()
+          };
+        }
+        return trip;
+      });
+      setAllTrips(updatedTrips);
+      localStorage.setItem('myTrips', JSON.stringify(updatedTrips));
+    }
+    
+    console.log('Saved version:', version.version, changeDescription);
+  }, [itineraryHistory, currentTripId, allTrips]);
+
+  // Load version from history
+  const loadVersion = useCallback((versionIndex) => {
+    if (versionIndex >= 0 && versionIndex < itineraryHistory.length) {
+      const version = itineraryHistory[versionIndex];
+      setItinerary(JSON.parse(JSON.stringify(version.itinerary))); // Deep clone
+      setCurrentVersion(versionIndex);
+      message.success(`Loaded version ${version.version} from ${new Date(version.timestamp).toLocaleString()}`);
+    }
+  }, [itineraryHistory]);
+
+  // Delete activity from itinerary
+  const deleteActivity = useCallback((dayIndex, activityIndex) => {
+    if (!itinerary || !itinerary.days) return;
+    
+    const updatedItinerary = JSON.parse(JSON.stringify(itinerary));
+    const activity = updatedItinerary.days[dayIndex].activities[activityIndex];
+    
+    updatedItinerary.days[dayIndex].activities.splice(activityIndex, 1);
+    
+    // Recalculate daily budget
+    const dailyTotal = updatedItinerary.days[dayIndex].activities.reduce((sum, act) => {
+      return sum + (parseInt(act.cost || 0));
+    }, 0);
+    updatedItinerary.days[dayIndex].dailyBudgetINR = dailyTotal.toString();
+    
+    setItinerary(updatedItinerary);
+    saveItineraryVersion(updatedItinerary, `Deleted activity: ${activity.title}`);
+    message.success('Activity deleted successfully');
+  }, [itinerary, saveItineraryVersion]);
+
+  // Delete entire day from itinerary
+  const deleteDay = useCallback((dayIndex) => {
+    if (!itinerary || !itinerary.days) return;
+    
+    Modal.confirm({
+      title: 'Delete Entire Day?',
+      content: `Are you sure you want to delete Day ${dayIndex + 1}? This action will remove all activities for this day.`,
+      okText: 'Yes, Delete',
+      okType: 'danger',
+      cancelText: 'Cancel',
+      onOk: () => {
+        const updatedItinerary = JSON.parse(JSON.stringify(itinerary));
+        const deletedDay = updatedItinerary.days[dayIndex];
+        
+        updatedItinerary.days.splice(dayIndex, 1);
+        
+        // Renumber remaining days
+        updatedItinerary.days.forEach((day, idx) => {
+          day.day = idx + 1;
+        });
+        
+        setItinerary(updatedItinerary);
+        saveItineraryVersion(updatedItinerary, `Deleted Day ${deletedDay.day}`);
+        message.success('Day deleted successfully');
+      }
+    });
+  }, [itinerary, saveItineraryVersion]);
+
+  // Edit activity
+  const editActivity = useCallback((dayIndex, activityIndex) => {
+    if (!itinerary || !itinerary.days) return;
+    
+    setEditingActivity({
+      dayIndex,
+      activityIndex,
+      data: JSON.parse(JSON.stringify(itinerary.days[dayIndex].activities[activityIndex]))
+    });
+    setIsEditModalVisible(true);
+  }, [itinerary]);
+
+  // Save edited activity
+  const saveEditedActivity = useCallback((updatedActivity) => {
+    if (!editingActivity || !itinerary) return;
+    
+    const updatedItinerary = JSON.parse(JSON.stringify(itinerary));
+    const originalActivity = updatedItinerary.days[editingActivity.dayIndex].activities[editingActivity.activityIndex];
+    
+    // Merge updated fields with original activity to preserve location and other fields
+    updatedItinerary.days[editingActivity.dayIndex].activities[editingActivity.activityIndex] = {
+      ...originalActivity,
+      ...updatedActivity,
+      location: originalActivity.location // Preserve location object
+    };
+    
+    // Recalculate daily budget
+    const dailyTotal = updatedItinerary.days[editingActivity.dayIndex].activities.reduce((sum, act) => {
+      return sum + (parseInt(act.cost || 0));
+    }, 0);
+    updatedItinerary.days[editingActivity.dayIndex].dailyBudgetINR = dailyTotal.toString();
+    
+    setItinerary(updatedItinerary);
+    saveItineraryVersion(updatedItinerary, `Edited activity: ${updatedActivity.title}`);
+    setIsEditModalVisible(false);
+    setEditingActivity(null);
+    message.success('Activity updated successfully');
+  }, [editingActivity, itinerary, saveItineraryVersion]);
+
+  // AI-powered itinerary modification
+  const handleModifyWithAI = async (userRequest) => {
+    if (!userRequest.trim() || !itinerary) return;
+    
+    setIsProcessing(true);
+    setModifyMessages(prev => [...prev, { role: 'user', content: userRequest }]);
+    
+    try {
+      const prompt = `You are an AI travel assistant helping to modify an existing itinerary. 
+
+Current Itinerary:
+${JSON.stringify(itinerary, null, 2)}
+
+User Request: ${userRequest}
+
+Please provide the COMPLETE modified itinerary in the EXACT same JSON format. Make the requested changes while keeping the rest of the itinerary intact. Ensure all fields are preserved (destination, totalBudgetINR, budgetBreakdown, days array with all activities).
+
+Return ONLY the JSON object, no explanations or markdown.`;
+
+      const response = await axios.post('http://localhost:5000/api/chat/completions', {
+        messages: [
+          {
+            role: 'system',
+            content: 'You are a travel itinerary modification assistant. Return ONLY valid JSON with the complete modified itinerary. No explanations, no markdown, just pure JSON.'
+          },
+          {
+            role: 'user',
+            content: prompt
+          }
+        ]
+      });
+
+      console.log('AI Modification Response:', response.data);
+      
+      let modifiedItinerary;
+      if (response.data.content) {
+        const cleanedResponse = response.data.content.trim()
+          .replace(/```json\n?/g, '')
+          .replace(/```\n?/g, '')
+          .trim();
+        
+        modifiedItinerary = JSON.parse(cleanedResponse);
+      } else if (response.data.choices && response.data.choices[0]) {
+        const content = response.data.choices[0].message.content.trim()
+          .replace(/```json\n?/g, '')
+          .replace(/```\n?/g, '')
+          .trim();
+        
+        modifiedItinerary = JSON.parse(content);
+      }
+
+      if (modifiedItinerary && modifiedItinerary.days) {
+        setItinerary(modifiedItinerary);
+        saveItineraryVersion(modifiedItinerary, `AI Modification: ${userRequest.substring(0, 50)}...`);
+        
+        setModifyMessages(prev => [...prev, { 
+          role: 'assistant', 
+          content: `✅ I've successfully modified your itinerary based on your request: "${userRequest}". The changes have been applied and saved to version history.` 
+        }]);
+        
+        message.success('Itinerary modified successfully!');
+      } else {
+        throw new Error('Invalid itinerary structure received');
+      }
+      
+    } catch (error) {
+      console.error('AI Modification Error:', error);
+      setModifyMessages(prev => [...prev, { 
+        role: 'assistant', 
+        content: `❌ Sorry, I couldn't modify the itinerary. Error: ${error.message}. Please try rephrasing your request or use manual editing.` 
+      }]);
+      message.error('Failed to modify itinerary with AI');
+    } finally {
+      setIsProcessing(false);
+      setModifyInput('');
+    }
+  };
+
+  // Auto-save when itinerary changes
+  useEffect(() => {
+    if (itinerary && itinerary.days && itineraryHistory.length > 0) {
+      // Auto-save after 2 seconds of no changes
+      const timer = setTimeout(() => {
+        const lastVersion = itineraryHistory[itineraryHistory.length - 1];
+        const currentItineraryStr = JSON.stringify(itinerary);
+        const lastVersionStr = JSON.stringify(lastVersion?.itinerary);
+        
+        if (currentItineraryStr !== lastVersionStr) {
+          saveItineraryVersion(itinerary, 'Auto-save');
+        }
+      }, 2000);
+      
+      return () => clearTimeout(timer);
+    }
+  }, [itinerary, itineraryHistory, saveItineraryVersion]);
+
 
   // Interest options
   const interestOptions = [
@@ -170,22 +633,61 @@ const TravelPlanner = () => {
     const days = [];
     const duration = formData.endDate.diff(formData.startDate, 'day') + 1;
     
-    // Default budget values based on destination type
-    const isMajorCity = ['Mumbai', 'Delhi', 'Bangalore', 'Kolkata', 'Chennai', 'Hyderabad', 'Pune', 'Jaipur', 'Tokyo', 'New York', 'London', 'Paris', 'Rome', 'Barcelona', 'Sydney', 'Dubai', 'Singapore'].some(
-      city => formData.destination.toLowerCase().includes(city.toLowerCase())
-    );
+    // More comprehensive budget calculation based on destination type
+    const dest = formData.destination.toLowerCase();
     
-    const isInternational = ['Japan', 'USA', 'UK', 'France', 'Italy', 'Spain', 'Australia', 'UAE', 'Singapore', 'Thailand', 'Malaysia', 'Indonesia', 'Europe', 'America', 'Tokyo', 'New York', 'London', 'Paris', 'Rome', 'Barcelona', 'Sydney', 'Dubai', 'Singapore'].some(
-      location => formData.destination.toLowerCase().includes(location.toLowerCase())
-    );
+    // Categorize destinations for accurate budgeting
+    const indianCities = ['mumbai', 'delhi', 'bangalore', 'kolkata', 'chennai', 'hyderabad', 'pune', 'jaipur', 'goa', 'kerala', 'agra', 'varanasi', 'udaipur', 'jodhpur', 'rishikesh', 'manali', 'shimla'];
+    const expensiveInternational = ['tokyo', 'new york', 'london', 'paris', 'sydney', 'singapore', 'zurich', 'geneva', 'oslo', 'copenhagen', 'dubai', 'hong kong'];
+    const moderateInternational = ['rome', 'barcelona', 'madrid', 'berlin', 'amsterdam', 'prague', 'vienna', 'budapest', 'lisbon', 'athens', 'istanbul'];
+    const budgetInternational = ['bangkok', 'bali', 'vietnam', 'cambodia', 'nepal', 'sri lanka', 'philippines', 'malaysia', 'indonesia', 'laos'];
     
-    // Higher budgets for international and major city destinations
-    const dailyBudget = isInternational ? 15000 : (isMajorCity ? 8000 : 5000);
-    const accommodationCost = isInternational ? 8000 * duration : (isMajorCity ? 4000 * duration : 2500 * duration);
-    const foodCost = isInternational ? 3000 * duration : (isMajorCity ? 2000 * duration : 1200 * duration);
-    const activityCost = isInternational ? 2500 * duration : (isMajorCity ? 1500 * duration : 800 * duration);
-    const transportationCost = isInternational ? 1500 * duration : (isMajorCity ? 800 * duration : 500 * duration);
-    const miscCost = Math.round(0.1 * (accommodationCost + foodCost + activityCost + transportationCost));
+    const isIndian = indianCities.some(city => dest.includes(city));
+    const isExpensive = expensiveInternational.some(city => dest.includes(city));
+    const isModerate = moderateInternational.some(city => dest.includes(city));
+    const isBudget = budgetInternational.some(city => dest.includes(city));
+    
+    // Realistic daily budgets in INR
+    let accommodationPerDay, foodPerDay, activityPerDay, transportPerDay;
+    
+    if (isIndian) {
+      // Indian destinations
+      const isMajorCity = ['mumbai', 'delhi', 'bangalore'].some(city => dest.includes(city));
+      accommodationPerDay = isMajorCity ? 3500 : 2000;
+      foodPerDay = isMajorCity ? 1500 : 800;
+      activityPerDay = isMajorCity ? 1200 : 600;
+      transportPerDay = isMajorCity ? 600 : 300;
+    } else if (isExpensive) {
+      // Expensive international destinations
+      accommodationPerDay = 12000;
+      foodPerDay = 4500;
+      activityPerDay = 3500;
+      transportPerDay = 2000;
+    } else if (isModerate) {
+      // Moderate international destinations
+      accommodationPerDay = 7000;
+      foodPerDay = 2500;
+      activityPerDay = 2000;
+      transportPerDay = 1200;
+    } else if (isBudget) {
+      // Budget international destinations
+      accommodationPerDay = 3000;
+      foodPerDay = 1200;
+      activityPerDay = 1000;
+      transportPerDay = 600;
+    } else {
+      // Default international
+      accommodationPerDay = 8000;
+      foodPerDay = 3000;
+      activityPerDay = 2500;
+      transportPerDay = 1500;
+    }
+    
+    const accommodationCost = accommodationPerDay * duration;
+    const foodCost = foodPerDay * duration;
+    const activityCost = activityPerDay * duration;
+    const transportationCost = transportPerDay * duration;
+    const miscCost = Math.round(0.15 * (accommodationCost + foodCost + activityCost + transportationCost));
     
     const totalBudget = accommodationCost + foodCost + activityCost + transportationCost + miscCost;
     
@@ -212,8 +714,8 @@ const TravelPlanner = () => {
           description: `Start your day exploring the highlights of ${formData.destination}. Spend the morning visiting key landmarks and getting oriented with the city layout. The morning hours offer the best lighting for photography and smaller crowds at popular attractions.`,
           duration: "3 hours",
           tips: "Start early to avoid crowds and bring comfortable walking shoes.",
-          cost: "Free or varies by attraction",
-          costINR: isInternational ? "2000" : (isMajorCity ? "1000" : "500"),
+          cost: activityPerDay.toString(),
+          costINR: activityPerDay.toString(),
           location: {
             name: "City Center",
             address: `${formData.destination} Main Square`
@@ -225,8 +727,8 @@ const TravelPlanner = () => {
           description: `Enjoy authentic ${formData.destination} cuisine at a well-regarded local restaurant. This is a perfect opportunity to try regional specialties and rest after your morning activities. Many restaurants offer lunch specials that are more affordable than dinner menus.`,
           duration: "1.5 hours",
           tips: "Ask for the daily specials and try the local wine or beverage pairings.",
-          cost: "$$",
-          costINR: isInternational ? "1500" : (isMajorCity ? "800" : "400"),
+          cost: Math.round(foodPerDay * 0.6).toString(),
+          costINR: Math.round(foodPerDay * 0.6).toString(),
           location: {
             name: "Local Cuisine Restaurant",
             address: `${formData.destination} Restaurant District`
@@ -238,8 +740,8 @@ const TravelPlanner = () => {
           description: `Visit a museum or cultural site that aligns with your interest in ${formData.interests.join(', ')}. This afternoon timing allows you to spend a few hours immersed in the culture and history of the region, enhanced by your morning context of the city.`,
           duration: "3 hours",
           tips: "Many museums offer discounted tickets in the afternoon. Check if they have a guided tour available.",
-          cost: "$10-20 entrance fee",
-          costINR: isInternational ? "1500" : (isMajorCity ? "700" : "300"),
+          cost: Math.round(activityPerDay * 0.7).toString(),
+          costINR: Math.round(activityPerDay * 0.7).toString(),
           location: {
             name: "Cultural Attraction",
             address: `${formData.destination} Cultural District`
@@ -251,8 +753,8 @@ const TravelPlanner = () => {
           description: `Experience the vibrant evening atmosphere of ${formData.destination} with dinner at a recommended restaurant followed by a leisurely stroll or evening entertainment option. The city takes on a different character in the evening with beautiful lighting and a relaxed ambiance.`,
           duration: "2-3 hours",
           tips: "Make reservations in advance, especially during peak tourist season.",
-          cost: "$$$",
-          costINR: isInternational ? "3000" : (isMajorCity ? "1500" : "800"),
+          cost: Math.round(foodPerDay * 0.4 + activityPerDay * 0.3).toString(),
+          costINR: Math.round(foodPerDay * 0.4 + activityPerDay * 0.3).toString(),
           location: {
             name: "Evening Venue",
             address: `${formData.destination} Evening District`
@@ -260,12 +762,16 @@ const TravelPlanner = () => {
         }
       ];
       
+      // Calculate actual daily budget from activities + accommodation
+      const dailyActivityCost = activities.reduce((sum, act) => sum + parseInt(act.cost || 0), 0);
+      const actualDailyBudget = dailyActivityCost + accommodationPerDay;
+      
       days.push({
         day: i + 1,
         date: formattedDate,
         title: dayTitle,
         description: `Day ${i+1} focuses on ${dayTitle.toLowerCase()}, giving you a perfect balance of structured activities and free time to explore at your own pace.`,
-        dailyBudgetINR: dailyBudget.toString(),
+        dailyBudgetINR: actualDailyBudget.toString(),
         activities
       });
     }
@@ -289,20 +795,33 @@ const TravelPlanner = () => {
     setLoading(true);
     try {
       // Compose prompt for itinerary generation
-      const prompt = `Create a highly detailed travel itinerary for a trip to ${formData.destination} from ${formData.startDate.format('YYYY-MM-DD')} to ${formData.endDate.format('YYYY-MM-DD')}. The traveler is interested in ${formData.interests.join(', ')} and will be traveling with ${formData.companions}. Preferred transportation is ${formData.transportation}. Additional notes: ${formData.notes || 'None'}.
+      const tripDuration = formData.endDate.diff(formData.startDate, 'day') + 1;
+      const prompt = `Create a comprehensive ${tripDuration}-day travel itinerary for a trip to ${formData.destination} from ${formData.startDate.format('YYYY-MM-DD')} to ${formData.endDate.format('YYYY-MM-DD')}. 
 
-For EACH activity, please provide:
-1. A detailed description (at least 2-3 sentences) including historical context, what to expect, and why it's worth visiting
-2. Practical details (opening hours, estimated duration, entry fees if applicable)
-3. Insider tips or special recommendations
-4. Specific location information
-5. Estimated cost in Indian Rupees (INR) for the activity, including entry fees, food, transportation, etc.
+CRITICAL: You MUST generate ALL ${tripDuration} days in a SINGLE response. Do not truncate or summarize. Include complete details for every single day.
 
-Additionally, please provide:
-- A daily budget estimate in Indian Rupees (INR) that includes accommodation, meals, activities, and local transportation
-- A total trip budget estimate in Indian Rupees (INR)
+Trip Details:
+- Destination: ${formData.destination}
+- Duration: ${tripDuration} days (${formData.startDate.format('YYYY-MM-DD')} to ${formData.endDate.format('YYYY-MM-DD')})
+- Interests: ${formData.interests.join(', ')}
+- Traveling with: ${formData.companions}
+- Transportation: ${formData.transportation}
+- Additional notes: ${formData.notes || 'None'}
 
-Please provide a day-by-day plan with activities and locations in the following JSON format:
+For EACH of the ${tripDuration} days, provide 3-4 activities with:
+1. Detailed description (2-3 sentences minimum) with context and why it's worth visiting
+2. Practical details (duration, timing, entry fees)
+3. Insider tips and recommendations
+4. Specific location information with name and address
+5. Realistic cost in Indian Rupees (INR)
+
+Budget Guidelines (use realistic INR costs):
+- Indian destinations: ₹2000-4000/day for accommodation, ₹800-1500/day for food
+- Budget international: ₹3000-5000/day for accommodation, ₹1200-2000/day for food
+- Moderate international: ₹7000-10000/day for accommodation, ₹2500-3500/day for food
+- Expensive international: ₹12000-18000/day for accommodation, ₹4500-6000/day for food
+
+Return the complete ${tripDuration}-day itinerary in this exact JSON format:
 {
   "destination": "${formData.destination}",
   "totalBudgetINR": "50000",
@@ -335,8 +854,12 @@ Please provide a day-by-day plan with activities and locations in the following 
     }
   ]
 }
-      
-IMPORTANT: Ensure your response is ONLY valid JSON with no additional text before or after the JSON object. Do not include markdown code blocks. Make sure all budget figures are in Indian Rupees (INR) with realistic estimates for ${formData.destination}.`;
+      IMPORTANT: 
+1. Generate ALL ${tripDuration} days - do not stop early or truncate
+2. Return ONLY valid JSON with no additional text before or after
+3. Do not include markdown code blocks (no \`\`\`json)
+4. Ensure all budget figures are realistic for ${formData.destination}
+5. Each day must have 3-4 complete activities with all required fields`;
       
       console.log("Sending itinerary request to backend:", prompt);
       
@@ -345,7 +868,16 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
         messages: [
           {
             role: "system",
-            content: "You are a travel itinerary generator. Return ONLY a valid JSON object with no additional text or explanations. Do not wrap the JSON in code blocks. The JSON must be directly parseable by JSON.parse(). Be especially careful with arrays - ensure all array elements are properly separated by commas and there are no trailing commas. Always validate your JSON structure before returning it."
+            content: `You are an expert travel itinerary generator. CRITICAL REQUIREMENTS:
+1. Generate ALL ${tripDuration} days in ONE complete response - never truncate or stop early
+2. Return ONLY valid JSON - no explanations, no markdown, no code blocks
+3. The JSON must be directly parseable by JSON.parse()
+4. Ensure all arrays have proper commas between elements (no trailing commas)
+5. All budget values must be realistic numbers in Indian Rupees (INR)
+6. Each day must have complete activity details with all required fields
+7. Validate your JSON structure before returning - it must be perfect
+
+If you cannot fit all ${tripDuration} days in one response, prioritize completeness over detail, but you MUST include all days.`
           },
           {
             role: "user",
@@ -399,12 +931,18 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
       
       if (parsed) {
         setItinerary(parsed);
+        const tripId = saveTrip(parsed, true); // Create new trip
+        setCurrentTripId(tripId);
+        saveItineraryVersion(parsed, 'Initial itinerary generated');
         console.log("Successfully parsed itinerary:", parsed);
       } else {
         // Create a fallback itinerary from the raw text
         console.log("Creating fallback itinerary from text");
         const fallbackItinerary = createFallbackItinerary(rawText);
         setItinerary(fallbackItinerary);
+        const tripId = saveTrip(fallbackItinerary, true); // Create new trip
+        setCurrentTripId(tripId);
+        saveItineraryVersion(fallbackItinerary, 'Initial itinerary generated (fallback)');
         message.warning("The itinerary couldn't be parsed correctly. A fallback version has been created.");
       }
     } catch (err) {
@@ -431,6 +969,9 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
         const defaultItinerary = createDefaultItinerary();
         console.log("Created default itinerary template:", defaultItinerary);
         setItinerary(defaultItinerary);
+        const tripId = saveTrip(defaultItinerary, true); // Create new trip
+        setCurrentTripId(tripId);
+        saveItineraryVersion(defaultItinerary, 'Default itinerary template');
         setRawResponse(`Error generating itinerary: ${errorMessage}\n\nPlease try again or contact support if the issue persists.`);
       } catch (fallbackError) {
         console.error("Even default itinerary creation failed:", fallbackError);
@@ -1018,23 +1559,21 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
       <Paragraph>Here's your day-by-day plan based on your preferences.</Paragraph>
       
       {itinerary && itinerary.days && Array.isArray(itinerary.days) ? (
-        <div className="itinerary-container">
-          <Tabs defaultActiveKey="0" tabPosition="left">
-            {itinerary.days.map((day, index) => (
-              <TabPane 
-                tab={`Day ${day.day}: ${new Date(day.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`} 
-                key={index}
-              >
+        <div>
+            <div className="itinerary-container">
+              <Tabs defaultActiveKey="0" tabPosition="left">
+                {itinerary.days.map((day, index) => (
+                  <TabPane 
+                    tab={`Day ${day.day}: ${new Date(day.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`} 
+                    key={index}
+                  >
                 <Card 
                   title={
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div>
-                        <Title level={4} style={{ margin: 0 }}>
-                          Day {day.day}: {new Date(day.date).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-                        </Title>
-                        {day.title && <Text type="secondary" style={{ fontSize: '16px' }}>{day.title}</Text>}
-                      </div>
-                      <Button icon={<EditOutlined />} size="small">Edit</Button>
+                    <div>
+                      <Title level={4} style={{ margin: 0 }}>
+                        Day {day.day}: {new Date(day.date).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                      </Title>
+                      {day.title && <Text type="secondary" style={{ fontSize: '16px' }}>{day.title}</Text>}
                     </div>
                   }
                   style={{ marginBottom: '20px' }}
@@ -1103,27 +1642,57 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
                       style={{ marginBottom: '16px', borderLeft: `4px solid ${getActivityColor(activity.time)}` }}
                     >
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        {/* Header with time and title */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                          <Title level={5} style={{ margin: 0 }}>
-                            {activity.title || activity.description.split('.')[0]}
-                          </Title>
-                          <Tag color={getActivityColor(activity.time)}>
-                            {activity.time}
-                            {activity.duration && ` (${activity.duration})`}
-                          </Tag>
+                        {/* Header with time, title, and action buttons */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                          <div style={{ flex: 1 }}>
+                            <Title level={5} style={{ margin: 0 }}>
+                              {activity.title || activity.description.split('.')[0]}
+                            </Title>
+                            <Tag color={getActivityColor(activity.time)} style={{ marginTop: '4px' }}>
+                              {activity.time}
+                              {activity.duration && ` (${activity.duration})`}
+                            </Tag>
+                          </div>
+                          <Space size="small">
+                            <Button 
+                              type="text" 
+                              size="small" 
+                              icon={<EditOutlined />}
+                              onClick={() => editActivity(index, actIndex)}
+                              title="Edit activity"
+                            />
+                            <Button 
+                              type="text" 
+                              size="small" 
+                              danger
+                              icon={<DeleteOutlined />}
+                              onClick={() => {
+                                Modal.confirm({
+                                  title: 'Delete Activity?',
+                                  content: `Are you sure you want to delete "${activity.title}"?`,
+                                  okText: 'Yes, Delete',
+                                  okType: 'danger',
+                                  cancelText: 'Cancel',
+                                  onOk: () => deleteActivity(index, actIndex)
+                                });
+                              }}
+                              title="Delete activity"
+                            />
+                          </Space>
                         </div>
                         
                         {/* Location information */}
-                        <div style={{ display: 'flex', alignItems: 'center', marginBottom: '8px' }}>
-                          <EnvironmentOutlined style={{ marginRight: '8px', color: '#1890ff' }} />
-                          <div>
-                            <Text strong>{activity.location.name}</Text>
-                            {activity.location.address && (
-                              <div><Text type="secondary">{activity.location.address}</Text></div>
-                            )}
+                        {activity.location && (
+                          <div style={{ display: 'flex', alignItems: 'center', marginBottom: '8px' }}>
+                            <EnvironmentOutlined style={{ marginRight: '8px', color: '#1890ff' }} />
+                            <div>
+                              <Text strong>{activity.location.name || 'Location not specified'}</Text>
+                              {activity.location.address && (
+                                <div><Text type="secondary">{activity.location.address}</Text></div>
+                              )}
+                            </div>
                           </div>
-                        </div>
+                        )}
                         
                         {/* Activity description */}
                         <Paragraph style={{ margin: '8px 0' }}>
@@ -1173,41 +1742,41 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
               </TabPane>
             ))}
           </Tabs>
+
+          {/* Weather Forecast - Below itinerary on left side */}
+          <div style={{ marginTop: '24px' }}>
+            <WeatherForecast 
+              destination={formData.destination}
+              startDate={formData.startDate?.format('YYYY-MM-DD')}
+              endDate={formData.endDate?.format('YYYY-MM-DD')}
+              days={itinerary?.days || []}
+              initialDaysToShow={2}
+            />
+          </div>
           
+          {/* Action buttons - Below weather forecast */}
           <div className="itinerary-actions" style={{ marginTop: '24px' }}>
-            <Space>
-              <Button type="primary" className="save-itinerary" onClick={() => saveItinerary()}>Save Itinerary</Button>
-              <Button icon={<PlusOutlined />} className="add-activity">Add Activity</Button>
+            <Space wrap>
+              <Button 
+                icon={<RobotOutlined />} 
+                onClick={() => setIsModifyChatOpen(true)}
+                style={{ backgroundColor: '#722ed1', borderColor: '#722ed1', color: 'white' }}
+              >
+                Modify with AI
+              </Button>
+              <Button 
+                icon={<HistoryOutlined />} 
+                onClick={() => setShowHistory(true)}
+                disabled={itineraryHistory.length === 0}
+              >
+                Version History ({itineraryHistory.length})
+              </Button>
+              <Button icon={<PlusOutlined />} onClick={() => setIsAddActivityModalOpen(true)} className="add-activity">Add Activity</Button>
               <Button onClick={() => shareItinerary()} className="share-button">Share</Button>
               <Button onClick={() => printItinerary()} className="print-button">Print</Button>
-              <Button 
-                onClick={async () => {
-                  try {
-                    setLoading(true);
-                    const response = await axios.post('http://localhost:5000/api/test-groq');
-                    console.log("Test GROQ response:", response.data);
-                    if (response.data.success) {
-                      if (response.data.content.includes('Times Square')) {
-                        message.success("Backend is working! Using demo data (GROQ API key not configured).");
-                      } else {
-                        message.success("Backend and GROQ API are working correctly!");
-                      }
-                    } else {
-                      message.error(`Backend test failed: ${response.data.error}`);
-                    }
-                  } catch (error) {
-                    console.error("Test failed:", error);
-                    message.error(`Test failed: ${error.message}`);
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-                style={{ backgroundColor: '#52c41a', borderColor: '#52c41a', color: 'white' }}
-              >
-                Test Backend
-              </Button>
             </Space>
           </div>
+            </div>
         </div>
       ) : rawResponse ? (
         <div className="raw-itinerary-json" style={{ whiteSpace: 'pre-wrap', backgroundColor: '#f0f0f0', padding: '16px', borderRadius: '8px', marginTop: '16px' }}>
@@ -1329,6 +1898,46 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
       console.error('Error saving itinerary:', error);
       message.error('Could not save itinerary');
     }
+  };
+
+  // Add new activity to itinerary
+  const handleAddActivity = () => {
+    if (!newActivity.title || !newActivity.time) {
+      message.error('Please fill in activity title and time');
+      return;
+    }
+    
+    const updatedItinerary = { ...itinerary };
+    if (!updatedItinerary.days[newActivity.dayIndex]) {
+      message.error('Invalid day selected');
+      return;
+    }
+    
+    const activityToAdd = {
+      time: newActivity.time,
+      title: newActivity.title,
+      duration: newActivity.duration || '2 hours',
+      description: newActivity.description || '',
+      location: { name: newActivity.location.name || formData.destination },
+      cost: newActivity.cost || 0
+    };
+    
+    updatedItinerary.days[newActivity.dayIndex].activities.push(activityToAdd);
+    setItinerary(updatedItinerary);
+    saveItineraryVersion(updatedItinerary, `Added activity: ${newActivity.title}`);
+    
+    // Reset form
+    setNewActivity({
+      dayIndex: 0,
+      title: '',
+      time: '',
+      duration: '',
+      description: '',
+      location: { name: '' },
+      cost: 0
+    });
+    setIsAddActivityModalOpen(false);
+    message.success('Activity added successfully!');
   };
 
   // Share itinerary
@@ -1507,31 +2116,164 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
         </div>
       )}
       
-      {locations.length > 0 && (
-        <div className="map-container">
-          <div style={{ marginBottom: '1rem', fontWeight: 'bold', fontSize: '1.1rem' }}>
-            <CompassOutlined style={{ marginRight: '0.5rem' }} />
-            Suggested Locations
+      <div style={{
+        marginBottom: '16px',
+        borderRadius: '12px',
+        background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+        padding: '12px 20px',
+        boxShadow: '0 4px 12px rgba(102, 126, 234, 0.15)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '24px',
+        flexWrap: 'wrap'
+      }}>
+        <div style={{
+          fontSize: '18px',
+          fontWeight: 700,
+          color: 'white',
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          minWidth: '140px'
+        }}>
+          ✈️ Trip Summary
+        </div>
+        
+        <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+            <span style={{ fontSize: '20px' }}>📍</span>
+            <div>
+              <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Destination</div>
+              <div style={{ fontSize: '16px', fontWeight: 700 }}>{formData.destination}</div>
+            </div>
           </div>
-          <div className="map" style={{ height: '400px', width: '100%', borderRadius: '8px', overflow: 'hidden' }}>
-            <MapComponent 
-              searchQuery={formData.destination}
-              locations={locations.map(loc => ({
-                id: loc.id,
-                name: loc.name,
-                position: [loc.position[0], loc.position[1]],
-                category: loc.category || 'attraction',
-                rating: loc.rating
-              }))}
-              center={[locations[0].position[0], locations[0].position[1]]}
-              height="400px"
+          
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+            <span style={{ fontSize: '20px' }}>📅</span>
+            <div>
+              <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Dates</div>
+              <div style={{ fontSize: '16px', fontWeight: 700 }}>{formData.startDate.format('MMM D')} - {formData.endDate.format('MMM D, YYYY')}</div>
+            </div>
+          </div>
+          
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+            <span style={{ fontSize: '20px' }}>⏱️</span>
+            <div>
+              <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Duration</div>
+              <div style={{ fontSize: '16px', fontWeight: 700 }}>{duration} days</div>
+            </div>
+          </div>
+          
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+            <span style={{ fontSize: '20px' }}>✈️</span>
+            <div>
+              <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Transport</div>
+              <div style={{ fontSize: '16px', fontWeight: 700 }}>{transportationOptions.find(opt => opt.value === formData.transportation)?.label || formData.transportation}</div>
+            </div>
+          </div>
+          
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+            <span style={{ fontSize: '20px' }}>👥</span>
+            <div>
+              <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Traveling With</div>
+              <div style={{ fontSize: '16px', fontWeight: 700 }}>{companionOptions.find(opt => opt.value === formData.companions)?.label || formData.companions}</div>
+            </div>
+          </div>
+          
+          {formData.interests.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
+              <span style={{ fontSize: '20px' }}>❤️</span>
+              <div>
+                <div style={{ fontSize: '10px', opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '4px' }}>Interests</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {formData.interests.map(interest => {
+                    const interestOption = interestOptions.find(opt => opt.value === interest);
+                    return (
+                      <span key={interest} style={{ 
+                        background: 'rgba(255,255,255,0.2)',
+                        padding: '4px 10px',
+                        borderRadius: '12px',
+                        fontSize: '12px',
+                        fontWeight: 600
+                      }}>
+                        {interestOption?.icon} {interestOption?.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Show Map and Budget cards on right side after itinerary generation */}
+      {itinerary && itinerary.days && Array.isArray(itinerary.days) && (
+        <>
+          {/* Map & Recommendations - Right after Trip Summary */}
+          <div style={{ marginTop: '24px' }}>
+            <TripMap 
+              destination={formData.destination}
+              activities={itinerary?.days?.flatMap(day => day.activities || []) || []}
+              interests={formData.interests}
+              duration={duration}
+            />
+          </div>
+
+          {/* Budget Display */}
+          <div style={{ marginTop: '24px' }}>
+            <BudgetDisplay 
               itinerary={itinerary}
             />
           </div>
-        </div>
+        </>
       )}
 
-      <div className="trip-summary-card">
+      <div className="trip-summary-card" style={{ display: 'none' }}>
+        <h2>Trip Summary</h2>
+        
+        <div className="trip-info-item">
+          <div className="trip-info-label">Destination:</div>
+          <div className="trip-info-value">{formData.destination}</div>
+        </div>
+        
+        <div className="trip-info-item">
+          <div className="trip-info-label">Dates:</div>
+          <div className="trip-info-value">
+            {formData.startDate.format('MMM D')} - {formData.endDate.format('MMM D, YYYY')}
+          </div>
+        </div>
+        
+        <div className="trip-info-item">
+          <div className="trip-info-label">Duration:</div>
+          <div className="trip-info-value">{duration} days</div>
+        </div>
+        
+        <div className="trip-info-item">
+          <div className="trip-info-label">Transportation:</div>
+          <div className="trip-info-value">{formData.transportation}</div>
+        </div>
+        
+        <div className="trip-info-item">
+          <div className="trip-info-label">Traveling with:</div>
+          <div className="trip-info-value">{formData.companions}</div>
+        </div>
+        
+        {formData.interests.length > 0 && (
+          <div className="trip-info-item">
+            <div className="trip-info-label">Interests:</div>
+            <div className="trip-info-value">
+              {formData.interests.map(interest => {
+                const interestOption = interestOptions.find(opt => opt.value === interest);
+                return interestOption?.label;
+              }).join(', ')}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="trip-summary-card" style={{ display: 'none' }}>
         <h2>Trip Summary</h2>
         
         <div className="trip-info-item">
@@ -1581,8 +2323,6 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
           </div>
         )}
       </div>
-
-      {renderBudgetSummary()}
     </div>
   );
 
@@ -1668,7 +2408,15 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
   return (
     <div className="travel-planner">
       <div className="planner-header">
-        <Title level={2}>Plan Your Trip to {formData.destination || 'Your Dream Destination'}</Title>
+        <div style={{ 
+          display: 'flex', 
+          justifyContent: 'center', 
+          alignItems: 'center', 
+          marginBottom: '24px',
+          padding: '0 24px'
+        }}>
+          <Title level={2} style={{ margin: 0 }}>Plan Your Trip to {formData.destination || 'Your Dream Destination'}</Title>
+        </div>
         <Steps current={currentStep} style={{ maxWidth: '800px', margin: '24px auto' }}>
           <Step title="Destination" icon={<EnvironmentOutlined />} />
           <Step title="Dates" icon={<CalendarOutlined />} />
@@ -1728,6 +2476,487 @@ IMPORTANT: Ensure your response is ONLY valid JSON with no additional text befor
 
       {/* Chat */}
       {renderChat()}
+
+      {/* Edit Activity Modal */}
+      <Modal
+        title="Edit Activity"
+        open={isEditModalVisible}
+        onCancel={() => {
+          setIsEditModalVisible(false);
+          setEditingActivity(null);
+        }}
+        footer={null}
+        width={600}
+      >
+        {editingActivity && (
+          <Form
+            layout="vertical"
+            initialValues={editingActivity.data}
+            onFinish={(values) => saveEditedActivity(values)}
+          >
+            <Form.Item label="Title" name="title" rules={[{ required: true }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item label="Time" name="time" rules={[{ required: true }]}>
+              <Input placeholder="e.g., 09:00" />
+            </Form.Item>
+            <Form.Item label="Duration" name="duration">
+              <Input placeholder="e.g., 2 hours" />
+            </Form.Item>
+            <Form.Item label="Description" name="description" rules={[{ required: true }]}>
+              <Input.TextArea rows={4} />
+            </Form.Item>
+            <Form.Item label="Cost (INR)" name="cost">
+              <Input placeholder="e.g., 1500" />
+            </Form.Item>
+            <Form.Item label="Tips" name="tips">
+              <Input.TextArea rows={2} />
+            </Form.Item>
+            <Form.Item>
+              <Space>
+                <Button type="primary" htmlType="submit" icon={<CheckOutlined />}>
+                  Save Changes
+                </Button>
+                <Button onClick={() => setIsEditModalVisible(false)} icon={<CloseOutlined />}>
+                  Cancel
+                </Button>
+              </Space>
+            </Form.Item>
+          </Form>
+        )}
+      </Modal>
+
+      {/* Version History Modal */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <HistoryOutlined />
+            <span>Version History</span>
+          </div>
+        }
+        open={showHistory}
+        onCancel={() => setShowHistory(false)}
+        footer={null}
+        width={800}
+      >
+        <div style={{ maxHeight: '500px', overflowY: 'auto' }}>
+          {itineraryHistory.length === 0 ? (
+            <Alert
+              message="No version history yet"
+              description="Changes to your itinerary will be automatically saved here."
+              type="info"
+            />
+          ) : (
+            <List
+              dataSource={[...itineraryHistory].reverse()}
+              renderItem={(version, idx) => {
+                const actualIndex = itineraryHistory.length - 1 - idx;
+                const isCurrent = actualIndex === currentVersion;
+                return (
+                  <List.Item
+                    style={{
+                      backgroundColor: isCurrent ? '#e6f7ff' : 'transparent',
+                      padding: '16px',
+                      borderRadius: '8px',
+                      marginBottom: '8px'
+                    }}
+                    actions={[
+                      <Button
+                        size="small"
+                        type={isCurrent ? 'primary' : 'default'}
+                        onClick={() => loadVersion(actualIndex)}
+                        disabled={isCurrent}
+                      >
+                        {isCurrent ? 'Current' : 'Load'}
+                      </Button>
+                    ]}
+                  >
+                    <List.Item.Meta
+                      avatar={<Avatar icon={<HistoryOutlined />} />}
+                      title={
+                        <div>
+                          <Text strong>Version {version.version}</Text>
+                          {isCurrent && <Tag color="blue" style={{ marginLeft: '8px' }}>Current</Tag>}
+                        </div>
+                      }
+                      description={
+                        <div>
+                          <div>{version.description}</div>
+                          <Text type="secondary" style={{ fontSize: '12px' }}>
+                            {new Date(version.timestamp).toLocaleString()}
+                          </Text>
+                        </div>
+                      }
+                    />
+                  </List.Item>
+                );
+              }}
+            />
+          )}
+        </div>
+      </Modal>
+
+      {/* AI Modification Chat Modal */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <RobotOutlined style={{ color: '#722ed1' }} />
+            <span>Modify Itinerary with AI</span>
+          </div>
+        }
+        open={isModifyChatOpen}
+        onCancel={() => setIsModifyChatOpen(false)}
+        footer={null}
+        width={700}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', height: '500px' }}>
+          {/* Chat messages */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px', backgroundColor: '#f5f5f5', borderRadius: '8px', marginBottom: '16px' }}>
+            {modifyMessages.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '40px 20px', color: '#999' }}>
+                <RobotOutlined style={{ fontSize: '48px', marginBottom: '16px' }} />
+                <Title level={4}>AI Itinerary Assistant</Title>
+                <Paragraph>
+                  Tell me how you'd like to modify your itinerary. For example:
+                </Paragraph>
+                <ul style={{ textAlign: 'left', display: 'inline-block' }}>
+                  <li>"Replace Day 2 afternoon activity with a museum visit"</li>
+                  <li>"Add more food experiences to Day 3"</li>
+                  <li>"Make Day 1 more relaxing"</li>
+                  <li>"Change all morning activities to start at 10 AM"</li>
+                  <li>"Reduce the budget for Day 4"</li>
+                </ul>
+              </div>
+            ) : (
+              <List
+                dataSource={modifyMessages}
+                renderItem={(msg) => (
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                      marginBottom: '12px'
+                    }}
+                  >
+                    <div
+                      style={{
+                        maxWidth: '70%',
+                        padding: '12px 16px',
+                        borderRadius: '12px',
+                        backgroundColor: msg.role === 'user' ? '#1890ff' : 'white',
+                        color: msg.role === 'user' ? 'white' : 'black',
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.1)'
+                      }}
+                    >
+                      {msg.content}
+                    </div>
+                  </div>
+                )}
+              />
+            )}
+            {isProcessing && (
+              <div style={{ textAlign: 'center', padding: '20px' }}>
+                <Spin tip="AI is modifying your itinerary..." />
+              </div>
+            )}
+          </div>
+
+          {/* Input area */}
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <Input.TextArea
+              value={modifyInput}
+              onChange={(e) => setModifyInput(e.target.value)}
+              placeholder="Describe how you want to modify your itinerary..."
+              autoSize={{ minRows: 2, maxRows: 4 }}
+              onPressEnter={(e) => {
+                if (e.shiftKey) return;
+                e.preventDefault();
+                handleModifyWithAI(modifyInput);
+              }}
+              disabled={isProcessing}
+            />
+            <Button
+              type="primary"
+              icon={<SendOutlined />}
+              onClick={() => handleModifyWithAI(modifyInput)}
+              disabled={!modifyInput.trim() || isProcessing}
+              style={{ height: 'auto' }}
+            >
+              Send
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Add Activity Modal */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <PlusOutlined style={{ color: '#1890ff' }} />
+            <span>Add New Activity</span>
+          </div>
+        }
+        open={isAddActivityModalOpen}
+        onCancel={() => setIsAddActivityModalOpen(false)}
+        onOk={handleAddActivity}
+        okText="Add Activity"
+        width={600}
+      >
+        <Form layout="vertical" style={{ marginTop: '20px' }}>
+          <Form.Item label="Select Day" required>
+            <Select
+              value={newActivity.dayIndex}
+              onChange={(value) => setNewActivity({ ...newActivity, dayIndex: value })}
+              placeholder="Choose which day to add the activity"
+            >
+              {itinerary?.days?.map((day, index) => (
+                <Select.Option key={index} value={index}>
+                  Day {index + 1} - {day.date}
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item label="Activity Title" required>
+            <Input
+              value={newActivity.title}
+              onChange={(e) => setNewActivity({ ...newActivity, title: e.target.value })}
+              placeholder="e.g., Visit Local Museum"
+            />
+          </Form.Item>
+
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item label="Time" required>
+                <Input
+                  value={newActivity.time}
+                  onChange={(e) => setNewActivity({ ...newActivity, time: e.target.value })}
+                  placeholder="e.g., 10:00 AM"
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="Duration">
+                <Input
+                  value={newActivity.duration}
+                  onChange={(e) => setNewActivity({ ...newActivity, duration: e.target.value })}
+                  placeholder="e.g., 2 hours"
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Form.Item label="Location">
+            <Input
+              value={newActivity.location.name}
+              onChange={(e) => setNewActivity({ ...newActivity, location: { name: e.target.value } })}
+              placeholder="e.g., City Museum, Downtown"
+            />
+          </Form.Item>
+
+          <Form.Item label="Description">
+            <Input.TextArea
+              value={newActivity.description}
+              onChange={(e) => setNewActivity({ ...newActivity, description: e.target.value })}
+              placeholder="Brief description of the activity"
+              rows={3}
+            />
+          </Form.Item>
+
+          <Form.Item label="Estimated Cost (₹)">
+            <Input
+              type="number"
+              value={newActivity.cost}
+              onChange={(e) => setNewActivity({ ...newActivity, cost: parseInt(e.target.value) || 0 })}
+              placeholder="e.g., 500"
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* My Trips Modal */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <FolderOpenOutlined style={{ color: '#52c41a' }} />
+            <span>My Trips</span>
+          </div>
+        }
+        open={showMyTrips}
+        onCancel={() => setShowMyTrips(false)}
+        footer={null}
+        width={900}
+      >
+        <div style={{ maxHeight: '600px', overflowY: 'auto' }}>
+          {allTrips.length === 0 ? (
+            <Alert
+              message="No trips yet"
+              description="Start planning your first trip! Once you generate an itinerary, it will be saved here."
+              type="info"
+              showIcon
+            />
+          ) : (
+            <List
+              dataSource={allTrips}
+              renderItem={(trip) => (
+                <Card
+                  key={trip.id}
+                  style={{
+                    marginBottom: '16px',
+                    border: trip.id === currentTripId ? '2px solid #1890ff' : '1px solid #d9d9d9',
+                    backgroundColor: trip.id === currentTripId ? '#e6f7ff' : 'white'
+                  }}
+                  hoverable
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div style={{ flex: 1 }}>
+                      <Title level={4} style={{ margin: '0 0 8px 0' }}>
+                        <EnvironmentOutlined style={{ marginRight: '8px', color: '#1890ff' }} />
+                        {trip.destination}
+                        {trip.id === currentTripId && (
+                          <Tag color="blue" style={{ marginLeft: '8px' }}>Current</Tag>
+                        )}
+                      </Title>
+                      
+                      <Space direction="vertical" size="small" style={{ width: '100%' }}>
+                        <div>
+                          <CalendarOutlined style={{ marginRight: '8px', color: '#52c41a' }} />
+                          <Text strong>Dates:</Text> {dayjs(trip.startDate).format('MMM D, YYYY')} - {dayjs(trip.endDate).format('MMM D, YYYY')}
+                          <Text type="secondary"> ({dayjs(trip.endDate).diff(dayjs(trip.startDate), 'day') + 1} days)</Text>
+                        </div>
+                        
+                        <div>
+                          <ClockCircleOutlined style={{ marginRight: '8px', color: '#faad14' }} />
+                          <Text strong>Created:</Text> {new Date(trip.createdAt).toLocaleString()}
+                        </div>
+                        
+                        <div>
+                          <HistoryOutlined style={{ marginRight: '8px', color: '#722ed1' }} />
+                          <Text strong>Versions:</Text> {trip.versionHistory.length} saved versions
+                        </div>
+                        
+                        {trip.updatedAt !== trip.createdAt && (
+                          <div>
+                            <Text type="secondary" style={{ fontSize: '12px' }}>
+                              Last updated: {new Date(trip.updatedAt).toLocaleString()}
+                            </Text>
+                          </div>
+                        )}
+                      </Space>
+
+                      {/* Version History Preview */}
+                      {trip.versionHistory.length > 0 && (
+                        <div style={{ marginTop: '12px', padding: '12px', backgroundColor: '#f5f5f5', borderRadius: '8px' }}>
+                          <Text strong style={{ fontSize: '12px', color: '#666' }}>Recent Changes:</Text>
+                          <List
+                            size="small"
+                            dataSource={trip.versionHistory.slice(-3).reverse()}
+                            renderItem={(version) => (
+                              <List.Item style={{ padding: '4px 0', border: 'none' }}>
+                                <Text style={{ fontSize: '12px' }}>
+                                  <Tag color="blue" style={{ fontSize: '10px' }}>v{version.version}</Tag>
+                                  {version.description}
+                                  <Text type="secondary" style={{ marginLeft: '8px', fontSize: '11px' }}>
+                                    {new Date(version.timestamp).toLocaleString()}
+                                  </Text>
+                                </Text>
+                              </List.Item>
+                            )}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <Space direction="vertical" size="small" style={{ minWidth: '200px' }}>
+                      <Button
+                        type="primary"
+                        onClick={() => loadTrip(trip.id, true)}  // Pass true for view mode
+                        icon={<EyeOutlined />}
+                        block
+                      >
+                        View Trip
+                      </Button>
+                      
+                      {/* Version Selector for Edit */}
+                      {trip.versionHistory && trip.versionHistory.length > 0 && (
+                        <Select
+                          defaultValue="current"
+                          style={{ width: '100%' }}
+                          placeholder="Select version to edit"
+                          onChange={(value) => {
+                            if (value === 'current') {
+                              navigate(`/edit-trip/${trip.id}`);
+                            } else {
+                              // Load specific version for editing
+                              const versionIndex = parseInt(value);
+                              const version = trip.versionHistory[versionIndex];
+                              const tripWithVersion = {
+                                ...trip,
+                                currentItinerary: version
+                              };
+                              navigate(`/edit-trip/${trip.id}`, {
+                                state: { trip: tripWithVersion, isVersion: true }
+                              });
+                            }
+                          }}
+                        >
+                          <Select.Option value="current">
+                            <Space>
+                              <EditOutlined />
+                              Edit Current Version
+                            </Space>
+                          </Select.Option>
+                          <Select.OptGroup label="Edit Previous Versions">
+                            {trip.versionHistory.map((version, index) => (
+                              <Select.Option key={index} value={index.toString()}>
+                                <Space>
+                                  <HistoryOutlined />
+                                  Version {trip.versionHistory.length - index}
+                                  <Text type="secondary" style={{ fontSize: '11px' }}>
+                                    ({new Date(version.timestamp).toLocaleDateString()})
+                                  </Text>
+                                </Space>
+                              </Select.Option>
+                            ))}
+                          </Select.OptGroup>
+                        </Select>
+                      )}
+                      
+                      {/* Simple Edit Button if no versions */}
+                      {(!trip.versionHistory || trip.versionHistory.length === 0) && (
+                        <Button
+                          type="primary"
+                          onClick={() => loadTrip(trip.id, false, true)}
+                          icon={<EditOutlined />}
+                          block
+                        >
+                          Edit Trip
+                        </Button>
+                      )}
+                      
+                      <Button
+                        onClick={() => loadTrip(trip.id, true)}
+                        icon={<HistoryOutlined />}
+                        block
+                      >
+                        View All Versions
+                      </Button>
+                      <Button
+                        danger
+                        onClick={() => deleteTrip(trip.id)}
+                        icon={<DeleteOutlined />}
+                        block
+                      >
+                        Delete
+                      </Button>
+                    </Space>
+                  </div>
+                </Card>
+              )}
+            />
+          )}
+        </div>
+      </Modal>
     </div>
   );
 };

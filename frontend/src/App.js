@@ -8,12 +8,16 @@ import {
   PhoneOutlined,
   MoonOutlined,
   SunOutlined,
-  ClockCircleOutlined
+  ClockCircleOutlined,
+  FolderOpenOutlined
 } from '@ant-design/icons';
 import Homepage from './Homepage';
 import TravelPlanner from './components/TravelPlanner';
 import AboutPage from './pages/AboutPage';
 import ContactPage from './pages/ContactPage';
+import ViewItinerary from './pages/ViewItinerary';
+import EditItinerary from './pages/EditItinerary';
+import MyTripsPage from './pages/MyTripsPage';
 
 import './index.css';
 import './theme-toggle.css';
@@ -64,6 +68,7 @@ function AppContent() {
     const pathname = location.pathname;
     if (pathname === '/') return 'home';
     if (pathname.startsWith('/plan')) return 'plan';
+    if (pathname.startsWith('/my-trips')) return 'my-trips';
     if (pathname.startsWith('/about')) return 'about';
     if (pathname.startsWith('/contact')) return 'contact';
     return '';
@@ -84,6 +89,9 @@ function AppContent() {
           </Menu.Item>
           <Menu.Item key="plan" icon={<CompassOutlined />}>
             <Link to="/plan" className="header-link">Plan Trip</Link>
+          </Menu.Item>
+          <Menu.Item key="my-trips" icon={<FolderOpenOutlined />}>
+            <Link to="/my-trips" className="header-link">My Trips</Link>
           </Menu.Item>
           <Menu.Item key="about" icon={<InfoCircleOutlined />}>
             <Link to="/about" className="header-link">About</Link>
@@ -118,9 +126,12 @@ function AppContent() {
         <Routes>
           <Route path="/" element={<Homepage />} />
           <Route path="/plan" element={<TravelPlanner />} />
+          <Route path="/my-trips" element={<MyTripsPage />} />
           <Route path="/about" element={<AboutPage />} />
           <Route path="/contact" element={<ContactPage />} />
           <Route path="/chatbot" element={<TravelPlanner />} />
+          <Route path="/trip/:tripId" element={<ViewItinerary />} />
+          <Route path="/edit-trip/:tripId" element={<EditItinerary />} />
         </Routes>
       </Content>
       

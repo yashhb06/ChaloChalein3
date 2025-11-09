@@ -1,5 +1,5 @@
 // src/components/MapComponent.jsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, CircleMarker, ZoomControl } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -60,60 +60,75 @@ const MapComponent = ({
   showSearchResults = true,
   showRoute = true,
   routeProfile = 'driving',
-  itinerary = [] // New prop for itinerary places
+  itinerary = [], // New prop for itinerary places
+  hotels = [], // Hotels from recommendations
+  restaurants = [], // Restaurants from recommendations
+  places = [] // Places from recommendations
 }) => {
   const [locations, setLocations] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
   const [route, setRoute] = useState(null);
   const [itineraryRoutes, setItineraryRoutes] = useState([]);
+  const [itineraryPlaces, setItineraryPlaces] = useState([]); // Geocoded itinerary places
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [mapCenter, setMapCenter] = useState(center);
+  const [mapReady, setMapReady] = useState(false);
   const mapRef = useRef(null);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (mapRef.current) {
+        try {
+          mapRef.current.remove();
+        } catch (error) {
+          console.error('Error cleaning up map:', error);
+        }
+      }
+    };
+  }, []);
 
   // Search locations and get recommendations when searchQuery changes
   useEffect(() => {
     if (searchQuery && showSearchResults) {
       setLoading(true);
       
-      // Fetch both locations and recommendations in parallel
-      Promise.allSettled([
-        searchLocations(searchQuery),
-        getRecommendations(searchQuery)
-      ]).then(results => {
-        const [locResult, recResult] = results;
-        
-        // Handle locations
-        if (locResult.status === 'fulfilled' && locResult.value.success) {
-          const locs = locResult.value.locations || [];
-          setLocations(locs);
-          
-          // Set map center to the first location (main destination)
-          if (locs.length > 0) {
-            const mainLocation = locs[0];
-            setMapCenter([mainLocation.position.lat, mainLocation.position.lng]);
+      // First fetch the main location
+      searchLocations(searchQuery)
+        .then(locResult => {
+          if (locResult.success) {
+            const locs = locResult.locations || [];
+            setLocations(locs);
+            
+            // Set map center to the first location (main destination)
+            if (locs.length > 0) {
+              const mainLocation = locs[0];
+              const centerCoords = [mainLocation.position.lat, mainLocation.position.lng];
+              setMapCenter(centerCoords);
+              
+              // Now fetch recommendations around this location
+              console.log('Fetching recommendations for:', searchQuery, 'at', centerCoords);
+              return getRecommendations(searchQuery, centerCoords, 10);
+            }
           }
-        } else {
+          return [];
+        })
+        .then(recs => {
+          console.log('Recommendations received:', recs);
+          setRecommendations(Array.isArray(recs) ? recs : []);
+          setError(null);
+        })
+        .catch(err => {
+          console.error('Error fetching map data:', err);
+          setError(err.message);
           setLocations([]);
-        }
-        
-        // Handle recommendations
-        if (recResult.status === 'fulfilled') {
-          setRecommendations(recResult.value || []);
-        } else {
           setRecommendations([]);
-        }
-        
-        setError(null);
-      }).catch(err => {
-        console.error('Error fetching map data:', err);
-        setError(err.message);
-        setLocations([]);
-        setRecommendations([]);
-      }).finally(() => {
-        setLoading(false);
-      });
+        })
+        .finally(() => {
+          setLoading(false);
+        });
     }
   }, [searchQuery, showSearchResults]);
 
@@ -136,102 +151,186 @@ const MapComponent = ({
     }
   }, [origin, destination, showRoute, routeProfile]);
 
-  // Calculate routes between itinerary places
+  // Geocode itinerary places to get coordinates
   useEffect(() => {
-    if (itinerary && itinerary.length > 0) {
-      calculateItineraryRoutes();
-    }
-  }, [itinerary]);
+    let isMounted = true;
+    
+    const geocodeItineraryPlaces = async () => {
+      // Validate itinerary structure - it's an object with a 'days' array
+      if (!itinerary) {
+        if (isMounted) setItineraryPlaces([]);
+        return;
+      }
 
-  const calculateItineraryRoutes = async () => {
-    if (!itinerary || itinerary.length < 2) return;
-    
-    const routes = [];
-    
-    for (let i = 0; i < itinerary.length - 1; i++) {
-      const currentPlace = itinerary[i];
-      const nextPlace = itinerary[i + 1];
+      // Extract days array from itinerary object
+      const days = itinerary.days || itinerary;
       
-      // Extract location names from itinerary
-      const currentName = currentPlace.title || currentPlace.name || currentPlace.location;
-      const nextName = nextPlace.title || nextPlace.name || nextPlace.location;
-      
-      if (currentName && nextName) {
-        try {
-          // Search for both locations to get coordinates
-          const [currentLoc, nextLoc] = await Promise.all([
-            searchLocations(currentName),
-            searchLocations(nextName)
-          ]);
-          
-          if (currentLoc.success && currentLoc.locations.length > 0 && 
-              nextLoc.success && nextLoc.locations.length > 0) {
-            
-            const origin = currentLoc.locations[0].position;
-            const dest = nextLoc.locations[0].position;
-            
-            // Get route between these two places
-            const routeData = await getRoute(origin, dest, routeProfile);
-            
-            if (routeData && routeData.success) {
-              routes.push({
-                from: currentName,
-                to: nextName,
-                route: routeData,
-                origin: origin,
-                destination: dest
+      if (!Array.isArray(days) || days.length === 0) {
+        if (isMounted) setItineraryPlaces([]);
+        return;
+      }
+
+      console.log('Geocoding itinerary places...', days);
+      const geocodedPlaces = [];
+
+      for (const day of days) {
+        if (day.activities && Array.isArray(day.activities)) {
+          for (const activity of day.activities) {
+            // Check if activity already has coordinates
+            if (activity.location?.coordinates?.lat && activity.location?.coordinates?.lng) {
+              geocodedPlaces.push({
+                ...activity,
+                dayNumber: day.day,
+                date: day.date
               });
+            } else if (activity.location?.name || activity.location?.address) {
+              // Geocode the location
+              try {
+                const searchTerm = activity.location.name || activity.location.address;
+                const result = await searchLocations(searchTerm);
+                
+                if (result.success && result.locations && result.locations.length > 0) {
+                  const coords = result.locations[0].position;
+                  geocodedPlaces.push({
+                    ...activity,
+                    dayNumber: day.day,
+                    date: day.date,
+                    location: {
+                      ...activity.location,
+                      coordinates: {
+                        lat: coords.lat,
+                        lng: coords.lng
+                      }
+                    }
+                  });
+                  console.log(`Geocoded: ${searchTerm}`, coords);
+                }
+              } catch (error) {
+                console.error(`Failed to geocode ${activity.location?.name}:`, error);
+              }
             }
           }
+        }
+      }
+
+      console.log('Geocoded places:', geocodedPlaces);
+      if (isMounted) {
+        setItineraryPlaces(geocodedPlaces);
+      }
+    };
+
+    geocodeItineraryPlaces();
+    
+    return () => {
+      isMounted = false;
+    };
+  }, [JSON.stringify(itinerary?.days)]);
+
+  // Calculate routes between itinerary places
+  const calculateItineraryRoutes = useCallback(async () => {
+    if (!itineraryPlaces || itineraryPlaces.length < 2) {
+      setItineraryRoutes([]);
+      return;
+    }
+    
+    console.log('Calculating routes for itinerary places:', itineraryPlaces);
+    const routes = [];
+    
+    for (let i = 0; i < itineraryPlaces.length - 1; i++) {
+      const currentPlace = itineraryPlaces[i];
+      const nextPlace = itineraryPlaces[i + 1];
+      
+      if (currentPlace.location?.coordinates && nextPlace.location?.coordinates) {
+        try {
+          const origin = currentPlace.location.coordinates;
+          const dest = nextPlace.location.coordinates;
+          
+          // Get route between these two places
+          const routeData = await getRoute(origin, dest, routeProfile);
+          
+          if (routeData && routeData.success) {
+            routes.push({
+              from: currentPlace.title || currentPlace.location?.name || `Day ${currentPlace.dayNumber}`,
+              to: nextPlace.title || nextPlace.location?.name || `Day ${nextPlace.dayNumber}`,
+              route: routeData,
+              origin: origin,
+              destination: dest
+            });
+            console.log(`Route calculated: ${currentPlace.title} → ${nextPlace.title}`);
+          }
         } catch (error) {
-          console.error(`Error calculating route from ${currentName} to ${nextName}:`, error);
+          console.error(`Error calculating route from ${currentPlace.title} to ${nextPlace.title}:`, error);
         }
       }
     }
     
+    console.log('Total routes calculated:', routes.length);
     setItineraryRoutes(routes);
-  };
+  }, [itineraryPlaces, routeProfile]);
+
+  useEffect(() => {
+    if (itineraryPlaces && itineraryPlaces.length > 0) {
+      calculateItineraryRoutes();
+    }
+  }, [itineraryPlaces, calculateItineraryRoutes]);
 
   // Fit map to show all locations and recommendations
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
+    // Only run if map is ready
+    if (!mapReady) return;
     
-    // Collect all points: main destination, recommendations, and itinerary places
-    const allPoints = [...locations, ...recommendations];
-    
-    // Add itinerary places to the points array
-    if (itinerary && itinerary.length > 0) {
-      itinerary.forEach(day => {
-        if (day.activities && Array.isArray(day.activities)) {
-          day.activities.forEach(activity => {
-            if (activity.location && activity.location.coordinates) {
-              allPoints.push({
-                position: {
-                  lat: activity.location.coordinates.lat,
-                  lng: activity.location.coordinates.lng
-                }
-              });
-            }
-          });
+    // Add a small delay to ensure map is fully initialized
+    const timer = setTimeout(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      
+      // Check if map container is valid
+      try {
+        const container = map.getContainer();
+        if (!container || !container._leaflet_pos) return;
+      } catch (error) {
+        console.error('Map container not ready:', error);
+        return;
+      }
+      
+      // Collect all points: main destination, recommendations, and itinerary places
+      const allPoints = [...locations, ...recommendations];
+      
+      // Add geocoded itinerary places to the points array
+      if (itineraryPlaces && itineraryPlaces.length > 0) {
+        itineraryPlaces.forEach(place => {
+          if (place.location && place.location.coordinates) {
+            allPoints.push({
+              position: {
+                lat: place.location.coordinates.lat,
+                lng: place.location.coordinates.lng
+              }
+            });
+          }
+        });
+      }
+      
+      if (allPoints.length === 0) return;
+      
+      try {
+        if (allPoints.length === 1) {
+          // Single point: zoom to city level
+          const point = allPoints[0];
+          map.setView([point.position.lat, point.position.lng], 12);
+        } else {
+          // Multiple points: fit bounds with padding
+          const bounds = L.latLngBounds(
+            allPoints.map(point => [point.position.lat, point.position.lng])
+          );
+          map.fitBounds(bounds, { padding: [50, 50] });
         }
-      });
-    }
+      } catch (error) {
+        console.error('Error fitting map bounds:', error);
+      }
+    }, 100); // Small delay to ensure map is ready
     
-    if (allPoints.length === 0) return;
-    
-    if (allPoints.length === 1) {
-      // Single point: zoom to city level
-      const point = allPoints[0];
-      map.setView([point.position.lat, point.position.lng], 11);
-    } else {
-      // Multiple points: fit bounds with padding
-      const bounds = L.latLngBounds(
-        allPoints.map(point => [point.position.lat, point.position.lng])
-      );
-      map.fitBounds(bounds, { padding: [20, 20] });
-    }
-  }, [locations, recommendations, itinerary]);
+    return () => clearTimeout(timer);
+  }, [locations, recommendations, itineraryPlaces, mapReady]);
 
   const handleMarkerClick = (location) => {
     setSelectedLocation(location);
@@ -283,6 +382,10 @@ const MapComponent = ({
         style={{ height: '100%', width: '100%', borderRadius: '8px' }}
         zoomControl={false}
         attributionControl={true}
+        whenReady={() => {
+          console.log('Map is ready');
+          setMapReady(true);
+        }}
       >
         {/* OpenStreetMap tile layer */}
         <TileLayer
@@ -334,72 +437,78 @@ const MapComponent = ({
         )}
 
         {/* Itinerary place markers */}
-        {itinerary && itinerary.length > 0 && itinerary.map((day, dayIndex) => {
-          if (day.activities && Array.isArray(day.activities)) {
-            return day.activities.map((activity, activityIndex) => {
-              if (activity.location && activity.location.coordinates) {
-                return (
-                  <Marker
-                    key={`itinerary-${dayIndex}-${activityIndex}`}
-                    position={[activity.location.coordinates.lat, activity.location.coordinates.lng]}
-                    icon={L.divIcon({
-                      className: 'itinerary-place-marker',
-                      html: `<div style="
-                        background-color: #fa8c16;
-                        width: 22px;
-                        height: 22px;
-                        border-radius: 50%;
-                        border: 3px solid white;
-                        box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        color: white;
-                        font-weight: bold;
-                        font-size: 12px;
-                      ">📍</div>`,
-                      iconSize: [22, 22],
-                      iconAnchor: [11, 11],
-                    })}
-                  >
-                    <Popup>
-                      <div style={{ minWidth: '200px' }}>
-                        <h3 style={{ margin: '0 0 8px 0', color: '#fa8c16' }}>
-                          📍 {activity.title || activity.name}
-                        </h3>
-                        <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#666' }}>
-                          <strong>Day {dayIndex + 1}</strong> - {activity.time || 'TBD'}
-                        </p>
-                        {activity.location && activity.location.address && (
-                          <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#666' }}>
-                            📍 {activity.location.address}
-                          </p>
-                        )}
-                        {activity.cost && (
-                          <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#52c41a' }}>
-                            💰 Cost: ₹{activity.cost}
-                          </p>
-                        )}
-                        <div style={{ marginTop: '8px' }}>
-                          <span style={{
-                            display: 'inline-block',
-                            padding: '2px 6px',
-                            backgroundColor: '#fa8c16',
-                            color: 'white',
-                            borderRadius: '10px',
-                            fontSize: '11px',
-                            fontWeight: 'bold'
-                          }}>
-                            Itinerary Place
-                          </span>
-                        </div>
-                      </div>
-                    </Popup>
-                  </Marker>
-                );
-              }
-              return null;
-            });
+        {itineraryPlaces.map((place, index) => {
+          console.log('Rendering itinerary place:', place.title, place.location);
+          if (place.location && place.location.coordinates) {
+            return (
+              <Marker
+                key={`itinerary-place-${index}`}
+                position={[place.location.coordinates.lat, place.location.coordinates.lng]}
+                icon={L.divIcon({
+                  className: 'itinerary-place-marker',
+                  html: `<div style="
+                    background-color: #1890ff;
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 50%;
+                    border: 3px solid white;
+                    box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    color: white;
+                    font-weight: bold;
+                    font-size: 14px;
+                  ">${place.dayNumber || index + 1}</div>`,
+                  iconSize: [28, 28],
+                  iconAnchor: [14, 14],
+                })}
+              >
+                <Popup>
+                  <div style={{ minWidth: '220px' }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#fa8c16' }}>
+                      📍 {place.title || place.name}
+                    </h3>
+                    <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#666' }}>
+                      <strong>Day {place.dayNumber}</strong> - {place.time || 'TBD'}
+                    </p>
+                    {place.description && (
+                      <p style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#666' }}>
+                        {place.description.substring(0, 100)}...
+                      </p>
+                    )}
+                    {place.location && place.location.name && (
+                      <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#666' }}>
+                        📍 {place.location.name}
+                      </p>
+                    )}
+                    {place.cost && (
+                      <p style={{ margin: '0 0 8px 0', fontSize: '14px', color: '#52c41a', fontWeight: 'bold' }}>
+                        💰 Cost: ₹{place.cost}
+                      </p>
+                    )}
+                    {place.duration && (
+                      <p style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#999' }}>
+                        ⏱️ Duration: {place.duration}
+                      </p>
+                    )}
+                    <div style={{ marginTop: '8px' }}>
+                      <span style={{
+                        display: 'inline-block',
+                        padding: '4px 8px',
+                        backgroundColor: '#fa8c16',
+                        color: 'white',
+                        borderRadius: '12px',
+                        fontSize: '11px',
+                        fontWeight: 'bold'
+                      }}>
+                        Itinerary Day {place.dayNumber}
+                      </span>
+                    </div>
+                  </div>
+                </Popup>
+              </Marker>
+            );
           }
           return null;
         })}
@@ -429,6 +538,104 @@ const MapComponent = ({
             </Popup>
           </Marker>
         ))}
+
+        {/* Hotel markers from recommendations */}
+        {hotels.map((hotel, index) => {
+          // Use destination coordinates with small offset for each hotel
+          if (locations.length > 0) {
+            const baseLatLng = [locations[0].position.lat, locations[0].position.lng];
+            const offset = 0.01; // ~1km offset
+            const angle = (index * 360 / hotels.length) * (Math.PI / 180);
+            const hotelPos = [
+              baseLatLng[0] + (offset * Math.cos(angle)),
+              baseLatLng[1] + (offset * Math.sin(angle))
+            ];
+            
+            return (
+              <Marker
+                key={`hotel-${index}`}
+                position={hotelPos}
+                icon={createCustomIcon('hotel')}
+              >
+                <Popup>
+                  <div style={{ minWidth: '220px' }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#722ed1' }}>🏨 {hotel.name}</h3>
+                    <div style={{ marginBottom: 8 }}>
+                      <span style={{ color: '#fadb14', fontSize: '14px' }}>
+                        {'⭐'.repeat(Math.floor(hotel.rating))}
+                      </span>
+                      <span style={{ marginLeft: 4, fontWeight: 'bold', color: '#faad14' }}>
+                        {hotel.rating}
+                      </span>
+                    </div>
+                    <p style={{ margin: '4px 0', fontSize: '13px' }}>
+                      <strong>Price:</strong> {hotel.price}
+                    </p>
+                    {hotel.address && (
+                      <p style={{ margin: '4px 0', fontSize: '13px', color: '#666' }}>
+                        📍 {hotel.address}
+                      </p>
+                    )}
+                    {hotel.amenities && hotel.amenities.length > 0 && (
+                      <p style={{ margin: '4px 0', fontSize: '12px', color: '#888' }}>
+                        {hotel.amenities.slice(0, 3).join(' • ')}
+                      </p>
+                    )}
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          }
+          return null;
+        })}
+
+        {/* Restaurant markers from recommendations */}
+        {restaurants.map((restaurant, index) => {
+          // Use destination coordinates with small offset for each restaurant
+          if (locations.length > 0) {
+            const baseLatLng = [locations[0].position.lat, locations[0].position.lng];
+            const offset = 0.015; // ~1.5km offset
+            const angle = (index * 360 / restaurants.length) * (Math.PI / 180);
+            const restaurantPos = [
+              baseLatLng[0] + (offset * Math.cos(angle)),
+              baseLatLng[1] + (offset * Math.sin(angle))
+            ];
+            
+            return (
+              <Marker
+                key={`restaurant-${index}`}
+                position={restaurantPos}
+                icon={createCustomIcon('restaurant')}
+              >
+                <Popup>
+                  <div style={{ minWidth: '220px' }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#52c41a' }}>🍽️ {restaurant.name}</h3>
+                    <div style={{ marginBottom: 8 }}>
+                      <span style={{ color: '#fadb14', fontSize: '14px' }}>
+                        {'⭐'.repeat(Math.floor(restaurant.rating))}
+                      </span>
+                      <span style={{ marginLeft: 4, fontWeight: 'bold', color: '#faad14' }}>
+                        {restaurant.rating}
+                      </span>
+                    </div>
+                    <p style={{ margin: '4px 0', fontSize: '13px' }}>
+                      <strong>Cuisine:</strong> {restaurant.cuisine}
+                    </p>
+                    <p style={{ margin: '4px 0', fontSize: '13px' }}>
+                      <strong>Price:</strong> {restaurant.price}
+                    </p>
+                    {restaurant.address && (
+                      <p style={{ margin: '4px 0', fontSize: '13px', color: '#666' }}>
+                        📍 {restaurant.address}
+                      </p>
+                    )}
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          }
+          return null;
+        })}
 
         {/* Itinerary route polylines */}
         {itineraryRoutes.map((routeData, index) => (

@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
 import logging
-from api_helpers import get_weather_forecast, get_groq_response, get_location_search, get_route
+from api_helpers import get_weather_forecast, get_gemini_response, get_location_search, get_route
 
 from fastapi import APIRouter
 
@@ -58,12 +58,12 @@ async def get_help(request: HelpRequest):
         messages.append({"role": "user", "content": request.message})
         
         # Get response from the API helper function
-        response = get_groq_response(messages)
+        response = get_gemini_response(messages)
         
         if response.get("success"):
             return {"response": response.get("content")}
         else:
-            logger.error(f"GROQ API error: {response.get('error')}")
+            logger.error(f"Gemini API error: {response.get('error')}")
             return {"error": response.get("error", "Failed to get response")}
     except Exception as e:
         logger.error(f"Exception in /api/chatbot/help: {str(e)}")
@@ -129,7 +129,7 @@ async def chat_completions(request: Request):
             # Insert the system message at the beginning
             messages.insert(0, system_message)
 
-        response = get_groq_response(messages)  # Function name kept for compatibility
+        response = get_gemini_response(messages)  # Function name kept for compatibility
         if response.get("success"):
             return {"success": True, "content": response.get("content")}
         else:
@@ -144,7 +144,7 @@ async def health_check():
 
 @api_router.post("/test-groq")
 async def test_groq():
-    """Test endpoint to verify GROQ API is working"""
+    """Test endpoint to verify Gemini API is working"""
     try:
         test_messages = [
             {
@@ -157,11 +157,11 @@ async def test_groq():
             }
         ]
         
-        response = get_groq_response(test_messages)
-        logger.info(f"Test GROQ response: {response}")
+        response = get_gemini_response(test_messages)
+        logger.info(f"Test Gemini response: {response}")
         return response
     except Exception as e:
-        logger.error(f"Test GROQ failed: {str(e)}")
+        logger.error(f"Test Gemini failed: {str(e)}")
         return {"success": False, "error": str(e)}
 
 app.include_router(api_router)
@@ -204,12 +204,12 @@ async def get_help(request: HelpRequest):
         messages.append({"role": "user", "content": request.message})
         
         # Get response from the API helper function
-        response = get_groq_response(messages)
+        response = get_gemini_response(messages)
         
         if response.get("success"):
             return {"response": response.get("content")}
         else:
-            logger.error(f"GROQ API error: {response.get('error')}")
+            logger.error(f"Gemini API error: {response.get('error')}")
             return {"error": response.get("error", "Failed to get response")}
     except Exception as e:
         logger.error(f"Exception in /api/chatbot/help: {str(e)}")
@@ -275,7 +275,7 @@ async def chat_completions(request: Request):
             # Insert the system message at the beginning
             messages.insert(0, system_message)
 
-        response = get_groq_response(messages)  # Function name kept for compatibility
+        response = get_gemini_response(messages)  # Function name kept for compatibility
         if response.get("success"):
             return {"success": True, "content": response.get("content")}
         else:

@@ -1,8 +1,10 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
-import Homepage from './Homepage';
-import AuthPage from './AuthPage';
-import Chatbot from './Chatbot';
+import Homepage from './pages/Homepage';
+import AuthPage from './pages/AuthPage';
+import Chatbot from './pages/Chatbot';
+import TravelPlanner from './components/TravelPlanner';
+import ViewItinerary from './pages/ViewItinerary';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import { AuthProvider } from './context/AuthContext';
@@ -20,6 +22,8 @@ function App() {
               <Route path="/homepage" element={<Homepage />} />
               <Route path="/auth" element={<AuthPage />} />
               <Route path="/chatbot" element={<Chatbot />} />
+              <Route path="/travel-planner" element={<TravelPlanner />} />
+              <Route path="/trip/:tripId" element={<ViewItinerary />} />
               <Route path="*" element={<Homepage />} />
             </Routes>
           </main>
